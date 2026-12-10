@@ -5,8 +5,6 @@ Windows 自动点击工具，使用 C++17 和 Qt Widgets。
 ![版本](https://img.shields.io/badge/version-2.4.0-blue)
 ![Qt](https://img.shields.io/badge/Qt-6.5.3-green)
 
-当前为 v2.4.0 待人工审核版本，改动保留在工作区，安装包供本地验证。
-
 ## 操作
 
 常用参数、目标窗口、执行、录制、点位编辑、间隔设置与排序均直接显示，只有点位表格随内容滚动。界面使用深青色执行栏、浅色面板，统一输入框、菜单、弹窗和禁用文字配色。
@@ -62,7 +60,7 @@ Windows 自动点击工具，使用 C++17 和 Qt Widgets。
 - F6/F7 队列入口、录制互斥、编辑锁定、手动绑定、录制间隔和目标切换。
 - PNG 内嵌 Qt 资源，EXE 和安装器嵌入多尺寸 ICO，安装包编译并生成 SHA-256。
 
-验证未调用 computer use。隔离检查不向用户桌面发送鼠标输入，临时测试代码与可执行文件结束后清理。
+隔离检查不向用户桌面发送鼠标输入。
 
 ### 已实现但待人工验证
 
@@ -85,23 +83,45 @@ Windows 自动点击工具，使用 C++17 和 Qt Widgets。
 
 Windows 10/11 x64、C++17、Qt 6.5.3、Qt MinGW 13.1.0、Ninja。
 
+将 CMake 和 Ninja 加入 PATH，并根据安装位置设置以下环境变量。从仓库根目录执行构建命令。
+
+| 环境变量 | 含义 |
+| --- | --- |
+| QT_ROOT | Qt 6.5.3 的 MinGW 套件目录，包含 bin、include 和 lib。 |
+| MINGW_ROOT | Qt MinGW 13.1.0 工具链目录，包含 bin/gcc.exe 和 bin/g++.exe。 |
+
 ```powershell
-$env:PATH = "D:\Qt\Tools\mingw1310_64\bin;D:\Qt\6.5.3\mingw_64\bin;D:\Qt\Tools\CMake_64\bin;D:\Qt\Tools\Ninja;$env:PATH"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH=D:/Qt/6.5.3/mingw_64 -DCMAKE_C_COMPILER=D:/Qt/Tools/mingw1310_64/bin/gcc.exe -DCMAKE_CXX_COMPILER=D:/Qt/Tools/mingw1310_64/bin/g++.exe
+$qtRoot = $env:QT_ROOT
+$mingwBin = Join-Path $env:MINGW_ROOT 'bin'
+$gcc = Join-Path $mingwBin 'gcc.exe'
+$gpp = Join-Path $mingwBin 'g++.exe'
+$qtBin = Join-Path $qtRoot 'bin'
+$env:PATH = "$mingwBin;$qtBin;$env:PATH"
+
+cmake -S . -B build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Debug `
+  "-DCMAKE_PREFIX_PATH=$qtRoot" `
+  "-DCMAKE_C_COMPILER=$gcc" `
+  "-DCMAKE_CXX_COMPILER=$gpp"
 cmake --build build
 windeployqt --compiler-runtime --no-translations build/AutoClicker.exe
+```
+
+打包需要 Inno Setup 6。打包脚本在开头配置工具路径，执行前按安装位置调整。
+
+```powershell
 .\scripts\package.ps1
 ```
 
 日常使用 build，发布使用 build-release。CMake 项目版本是程序、安装包和发布文件名的唯一来源。PNG 通过 Qt RCC 内嵌，ICO 通过 Windows RC 内嵌，运行无需外部图标或 ICO 插件。
 
-安装包为 release/AutoClicker-Setup-2.4.0.exe，独立运行目录为 dist/AutoClicker。本轮供人工审核，不执行 Git 提交与推送。维护文档保持本地 Git 忽略。
+安装包为 release/AutoClicker-Setup-2.4.0.exe，独立运行目录为 dist/AutoClicker。
 
 当前未注册 CTest，零测试不计为通过。每项实现／修复分别 review，最后整体 review。临时验证产物清理后执行 git diff --check。
 
 ## 更新日志
 
-### v2.4.0（2026-12-02，待人工审核）
+### v2.4.0（2026-12-02）
 
 - 重组常用控件布局，更新配色与点击图标。
 - 固定完整主题颜色，修复深色系统文字与白色背景混用。
