@@ -9,77 +9,62 @@
 class ClickEngine : public QObject
 {
     Q_OBJECT
-
 public:
     explicit ClickEngine(std::shared_ptr<PlatformAdapter> platform, QObject* parent = nullptr);
-    ~ClickEngine();
-
-    void setMode(ClickMode mode);
-    void setPosition(int x, int y);
-    void setSequence(const QList<SequencePoint>& points);  // Enhanced sequence
+    ~ClickEngine() override;
+    void setSequence(const QList<SequencePoint>& points);
     void setButton(MouseButton button);
     void setAction(ClickAction action);
-    void setInterval(int baseMs, int jitterMs);  // base interval + optional jitter range
-    void setClickCount(int count);  // -1 for infinite
+    void setInterval(int baseMs, int jitterMs);
+    void setClickCount(int count);
     void setAntiDetect(bool enabled);
     void setClickMethod(ClickMethod method);
-    void setTargetWindow(uintptr_t windowId);
     void setTargetElement(const ElementInfo& element);
-    void setAutoStopOnWindowLost(bool enabled);  // v2.2: auto-stop when target window closes
-
     void start();
     void stop();
     void pause();
     void resume();
-
     bool isRunning() const;
     bool isPaused() const;
-    int getTotalClicks() const;
-    uintptr_t getCurrentTargetWindowId() const;  // For UI display during running
+    qint64 getTotalClicks() const;
+    uintptr_t getCurrentTargetWindowId() const;
 
 signals:
-    void clickPerformed(int x, int y, uintptr_t windowId);  // Include window ID
+    void clickPerformed(int x, int y, uintptr_t windowId);
     void finished();
     void errorOccurred(const QString& error);
-    void windowLost(uintptr_t windowId, const QString& windowTitle);  // v2.2: window closed signal
-
-private slots:
-    void performClick();
 
 private:
-    int getRandomInterval();
-    QPoint getRandomOffset();
-    SequencePoint getNextSequencePoint();  // Return full SequencePoint
+    void advance();
+    void schedule(int interval);
+    void completePoint();
+    void fail(const QString& message);
+    QString releaseHold();
+    int randomInterval() const;
 
     std::shared_ptr<PlatformAdapter> m_platform;
-    QTimer* m_timer;
-
-    ClickMode m_mode = ClickMode::FixedPosition;
-    int m_targetX = 0;
-    int m_targetY = 0;
-    QList<SequencePoint> m_sequencePoints;  // Enhanced sequence with window binding
-    int m_sequenceIndex = 0;
+    QTimer m_timer;
+    QList<SequencePoint> m_sequencePoints;
+    ElementInfo m_targetElement;
+    SequencePoint m_currentPoint;
     MouseButton m_button = MouseButton::Left;
     ClickAction m_action = ClickAction::Single;
-    ClickMethod m_clickMethod = ClickMethod::NoInterference;  // Default to no interference
-    int m_intervalBase = 100;     // Base interval in ms
-    int m_jitterRange = 0;        // Jitter range (+/- ms), 0 means no jitter
+    ClickMethod m_clickMethod = ClickMethod::NoInterference;
+    int m_intervalBase = 100;
+    int m_jitterRange = 0;
     int m_clickCount = -1;
     bool m_antiDetect = false;
-
-    // Window binding
-    uintptr_t m_targetWindowId = 0;
-    ElementInfo m_targetElement;
-    bool m_hasTargetElement = false;
-
-    // Current target window for UI display
-    uintptr_t m_currentTargetWindowId = 0;
-
     bool m_running = false;
     bool m_paused = false;
-    bool m_autoStopOnWindowLost = true;  // v2.2: auto-stop when window closes (default enabled)
-    int m_totalClicks = 0;
-    int m_currentCount = 0;
+    bool m_hasCurrentPoint = false;
+    bool m_holding = false;
+    int m_sequenceIndex = 0;
+    int m_tapsCompleted = 0;
+    int m_remainingInterval = 1;
+    qint64 m_totalClicks = 0;
+    quint64 m_generation = 0;
+    QPoint m_delivered;
+    QPoint m_currentOffset;
 };
 
-#endif // CLICKENGINE_H
+#endif

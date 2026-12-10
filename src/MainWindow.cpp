@@ -10,11 +10,11 @@
 #include <QApplication>
 #include <QDebug>
 #include <QDialog>
-#include <QInputDialog>  // v2.2: for interval setting dialog
+#include <QInputDialog>
 #include <QMenu>
 #include <QMetaObject>
 #include <QFormLayout>
-#include <QScrollArea>
+#include <QGridLayout>
 #include <QStyle>
 #include <QSizePolicy>
 #include <QHeaderView>
@@ -25,7 +25,7 @@
 #include <windows.h>
 #endif
 
-MainWindow::MainWindow(QWidget* parent)
+MainWindow::MainWindow(QWidget* parent, std::shared_ptr<PlatformAdapter> platform)
     : QMainWindow(parent)
     , m_startBtn(nullptr)
     , m_stopBtn(nullptr)
@@ -50,8 +50,6 @@ MainWindow::MainWindow(QWidget* parent)
     , m_moveDownBtn(nullptr)
     , m_clearSeqBtn(nullptr)
     , m_sequenceTable(nullptr)
-    , m_targetX(0)
-    , m_targetY(0)
     , m_currentWindowLabel(nullptr)
     , m_targetWindowCombo(nullptr)
     , m_refreshWindowsBtn(nullptr)
@@ -61,10 +59,11 @@ MainWindow::MainWindow(QWidget* parent)
     , m_targetWindowId(0)
     , m_hasTargetElement(false)
     , m_windowUpdateTimer(nullptr)
-    , m_platformAdapter(std::make_shared<WindowsPlatformAdapter>())
+    , m_platformAdapter(platform ? std::move(platform) : std::make_shared<WindowsPlatformAdapter>())
     , m_clickEngine(std::make_shared<ClickEngine>(m_platformAdapter))
 {
     setupUI();
+    onRefreshWindowsClicked();
     // Delay hook installation until the Qt event loop and main window are ready.
     QTimer::singleShot(100, this, &MainWindow::setupHotkeys);
     setupClickEngine();
@@ -80,7 +79,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_elementTextEdit, &QLineEdit::textChanged, this, [this]() {
         m_hasTargetElement = false;
         m_targetElement = {};
-        m_elementInfoLabel->setText(QStringLiteral("修改文本后请重新查找元素。"));
+        m_elementInfoLabel->setText(QStringLiteral("修改文本后请重新查找控件。"));
         updateControls();
     });
     setStatus(QStringLiteral("就绪"), QStringLiteral("idle"));
@@ -89,6 +88,7 @@ MainWindow::MainWindow(QWidget* parent)
 
 MainWindow::~MainWindow()
 {
+    m_clickEngine->stop();
 #ifdef Q_OS_WIN
     m_platformAdapter->unregisterHotkey(1);
     m_platformAdapter->unregisterHotkey(2);
@@ -136,9 +136,6 @@ void MainWindow::setupClickEngine()
 {
     connect(m_clickEngine.get(), &ClickEngine::clickPerformed, this, &MainWindow::onClickPerformed);
     connect(m_clickEngine.get(), &ClickEngine::finished, this, &MainWindow::onEngineFinished);
-    connect(m_clickEngine.get(), &ClickEngine::windowLost, this, [this](uintptr_t, const QString& title) {
-        statusBar()->showMessage(QStringLiteral("目标窗口已关闭：%1").arg(title), 5000);
-    });
     connect(m_clickEngine.get(), &ClickEngine::errorOccurred, this, [this](const QString& error) {
         m_errorMessage = error;
         setStatus(QStringLiteral("出错"), QStringLiteral("error"));
@@ -155,90 +152,38 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
 void MainWindow::setupUI()
 {
     setWindowTitle(QStringLiteral("AutoClicker v") + qApp->applicationVersion());
-    setStyleSheet(QStringLiteral(R"(
-        QMainWindow { background: #f3f5f9; }
-        QWidget { color: #233047; font-family: "Microsoft YaHei UI"; font-size: 9pt; }
-        QToolBar { background: #ffffff; border: none; border-bottom: 1px solid #dce2eb; padding: 12px 16px; spacing: 8px; }
-        QToolBar::separator { width: 12px; }
-        QLabel { background: transparent; }
-        QLabel#appTitle { font-size: 18px; font-weight: 600; color: #17253c; }
-        QLabel#appSubtitle, QLabel#muted { color: #5e6d82; }
-        QLabel#statusBadge { border-radius: 5px; padding: 6px 10px; background: #edf1f6; color: #52627a; font-weight: 600; }
-        QLabel#statusBadge[tone="running"] { background: #e8f0ff; color: #1d4ed8; }
-        QLabel#statusBadge[tone="paused"] { background: #fff3da; color: #8b5b00; }
-        QLabel#statusBadge[tone="recording"], QLabel#statusBadge[tone="error"] { background: #fff0f2; color: #b42335; }
-        QLabel#statusBadge[tone="finished"] { background: #e9f6ed; color: #216e3b; }
-        QLabel#summary { color: #384b67; font-weight: 600; }
-        QGroupBox { background: #ffffff; border: 1px solid #dce2eb; border-radius: 8px; margin-top: 12px; padding: 18px 14px 14px; font-weight: 600; }
-        QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 4px; color: #30435f; }
-        QPushButton { background: #ffffff; border: 1px solid #ccd5e2; border-radius: 5px; padding: 7px 12px; min-height: 18px; }
-        QPushButton:hover { background: #eff4fb; border-color: #8da7cb; }
-        QPushButton:pressed { background: #e2ebf7; }
-        QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QTableWidget:focus { border: 1px solid #2563eb; }
-        QPushButton:disabled { color: #8995a7; background: #f4f6f9; border-color: #e0e5ed; }
-        QPushButton#primary { color: #ffffff; background: #2563eb; border-color: #2563eb; font-weight: 600; }
-        QPushButton#primary:hover { background: #1d4ed8; }
-        QPushButton#primary:disabled { background: #b8c9e8; border-color: #b8c9e8; color: #ffffff; }
-        QPushButton#stop { color: #b42335; }
-        QPushButton#stop:disabled { color: #8995a7; }
-        QPushButton:checked { color: #b42335; background: #fff1f2; border-color: #f2a6af; }
-        QComboBox, QSpinBox, QLineEdit { background: #ffffff; border: 1px solid #ccd5e2; border-radius: 4px; padding: 5px 7px; min-height: 18px; selection-background-color: #dbeafe; selection-color: #17253c; }
-        QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled { background: #f4f6f9; color: #8995a7; border-color: #e0e5ed; }
-        QComboBox QAbstractItemView { background: #ffffff; color: #233047; selection-background-color: #dbeafe; selection-color: #17253c; }
-        QCheckBox { spacing: 6px; padding: 3px 0; }
-        QTableWidget { background: #ffffff; alternate-background-color: #f8fafc; border: 1px solid #dce2eb; border-radius: 5px; gridline-color: #edf0f5; selection-background-color: #e8f0ff; selection-color: #163e80; }
-        QHeaderView::section { background: #f3f6fb; color: #52627a; border: none; border-bottom: 1px solid #dce2eb; padding: 8px 6px; font-weight: 600; }
-        QTableWidget::item { padding: 4px; }
-        QScrollArea { background: transparent; border: none; }
-        QWidget#settingsPanel { background: transparent; }
-        QStatusBar { background: #ffffff; color: #5e6d82; border-top: 1px solid #dce2eb; padding: 3px 10px; }
-        QToolTip { background: #233047; color: #ffffff; border: none; padding: 6px; }
-    )"));
-
     setupToolbar();
     setupStatusBar();
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
-    layout->setContentsMargins(20, 14, 20, 16);
-    layout->setSpacing(12);
+    layout->setContentsMargins(16, 8, 16, 8);
+    layout->setSpacing(8);
 
     auto* summary = new QHBoxLayout();
-    m_modeLabel = new QLabel(QStringLiteral("执行模式：固定位置"), this);
+    m_modeLabel = new QLabel(QStringLiteral("窗口绑定点击"), this);
     m_modeLabel->setObjectName(QStringLiteral("summary"));
     m_clickCountLabel = new QLabel(QStringLiteral("已执行 0 次"), this);
     m_clickCountLabel->setObjectName(QStringLiteral("summary"));
-    summary->addWidget(m_modeLabel);
+    m_modeLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    statusBar()->addPermanentWidget(m_modeLabel, 1);
     summary->addStretch();
     summary->addWidget(m_clickCountLabel);
-    layout->addLayout(summary);
     m_validationLabel = new QLabel(this);
     m_validationLabel->setObjectName(QStringLiteral("muted"));
-    m_validationLabel->setWordWrap(true);
-    layout->addWidget(m_validationLabel);
+    m_validationLabel->setWordWrap(false);
+    m_validationLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    summary->insertWidget(0, m_validationLabel, 1);
+    layout->addLayout(summary);
 
-    auto* body = new QHBoxLayout();
-    body->setSpacing(16);
-    auto* settings = new QWidget(this);
-    settings->setObjectName(QStringLiteral("settingsPanel"));
-    auto* settingsLayout = new QVBoxLayout(settings);
-    settingsLayout->setContentsMargins(0, 0, 4, 0);
-    settingsLayout->setSpacing(12);
+    auto* settings = new QHBoxLayout();
+    settings->setSpacing(14);
     m_configGroup = createConfigGroupBox();
     m_targetGroup = createTargetWindowGroupBox();
-    settingsLayout->addWidget(m_configGroup);
-    settingsLayout->addWidget(m_targetGroup);
-    settingsLayout->addStretch();
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setMinimumWidth(270);
-    scroll->setMaximumWidth(340);
-    scroll->setWidget(settings);
-    body->addWidget(scroll, 3);
-    body->addWidget(createPositionGroupBox(), 6);
-    layout->addLayout(body, 1);
+    settings->addWidget(m_configGroup, 11);
+    settings->addWidget(m_targetGroup, 10);
+    layout->addLayout(settings);
+    layout->addWidget(createPositionGroupBox(), 1);
     setCentralWidget(central);
-    setWindowStayOnTop(true);
 }
 
 void MainWindow::setupToolbar()
@@ -248,12 +193,15 @@ void MainWindow::setupToolbar()
     toolbar->setFloatable(false);
     toolbar->setIconSize(QSize(16, 16));
     auto* brand = new QWidget(this);
-    auto* brandLayout = new QVBoxLayout(brand);
+    auto* brandLayout = new QHBoxLayout(brand);
     brandLayout->setContentsMargins(0, 0, 0, 0);
-    brandLayout->setSpacing(2);
+    brandLayout->setSpacing(10);
+    auto* icon = new QLabel(brand);
+    icon->setPixmap(qApp->windowIcon().pixmap(28, 28));
+    brandLayout->addWidget(icon);
     auto* title = new QLabel(QStringLiteral("AutoClicker"), brand);
     title->setObjectName(QStringLiteral("appTitle"));
-    auto* subtitle = new QLabel(QStringLiteral("自动点击工具 · v") + qApp->applicationVersion(), brand);
+    auto* subtitle = new QLabel(QStringLiteral("v") + qApp->applicationVersion(), brand);
     subtitle->setObjectName(QStringLiteral("appSubtitle"));
     brandLayout->addWidget(title);
     brandLayout->addWidget(subtitle);
@@ -291,9 +239,10 @@ void MainWindow::setupStatusBar()
 QGroupBox* MainWindow::createConfigGroupBox()
 {
     auto* group = new QGroupBox(QStringLiteral("点击参数"), this);
-    auto* layout = new QFormLayout(group);
-    layout->setSpacing(10);
-    layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    auto* layout = new QGridLayout(group);
+    layout->setContentsMargins(8, 4, 8, 6);
+    layout->setHorizontalSpacing(10);
+    layout->setVerticalSpacing(6);
     m_buttonCombo = new QComboBox(group);
     m_buttonCombo->addItem(QStringLiteral("左键"), QStringLiteral("left"));
     m_buttonCombo->addItem(QStringLiteral("右键"), QStringLiteral("right"));
@@ -306,31 +255,42 @@ QGroupBox* MainWindow::createConfigGroupBox()
     m_clickMethodCombo = new QComboBox(group);
     m_clickMethodCombo->addItem(QStringLiteral("无干扰"), static_cast<int>(ClickMethod::NoInterference));
     m_clickMethodCombo->addItem(QStringLiteral("模拟鼠标"), static_cast<int>(ClickMethod::SimulateMouse));
-    m_clickMethodCombo->setToolTip(QStringLiteral("无干扰：向窗口发送消息；部分回退路径仍可能移动鼠标，兼容性取决于目标应用。\n模拟鼠标：移动鼠标并点击，会影响当前鼠标操作。"));
+    m_clickMethodCombo->setToolTip(QStringLiteral("无干扰：直接向绑定控件发送消息，支持接收消息的后台窗口和最小化窗口。\n模拟鼠标：移动鼠标并点击，会影响当前鼠标操作。"));
     m_intervalSpin = new QSpinBox(group);
+    m_intervalSpin->setButtonSymbols(QAbstractSpinBox::PlusMinus);
     m_intervalSpin->setRange(1, 10000);
     m_intervalSpin->setValue(100);
     m_intervalSpin->setSuffix(QStringLiteral(" ms"));
     m_countSpin = new QSpinBox(group);
+    m_countSpin->setButtonSymbols(QAbstractSpinBox::PlusMinus);
     m_countSpin->setRange(-1, 1000000);
-    m_countSpin->setValue(0);
+    m_countSpin->setValue(-1);
     m_countSpin->setSpecialValueText(QStringLiteral("无限"));
     m_countSpin->setToolTip(QStringLiteral("0：不执行；-1：无限；正数：执行指定次数。"));
-    layout->addRow(QStringLiteral("鼠标按键"), m_buttonCombo);
-    layout->addRow(QStringLiteral("点击动作"), m_clickTypeCombo);
-    layout->addRow(QStringLiteral("点击方法"), m_clickMethodCombo);
-    layout->addRow(QStringLiteral("全局间隔"), m_intervalSpin);
-    layout->addRow(QStringLiteral("执行次数"), m_countSpin);
-    m_randomizeCheck = new QCheckBox(QStringLiteral("随机化间隔与位置"), group);
+    const QList<QPair<QString, QWidget*>> fields = {
+        {QStringLiteral("新增按键"), m_buttonCombo}, {QStringLiteral("点击动作"), m_clickTypeCombo},
+        {QStringLiteral("点击方法"), m_clickMethodCombo}, {QStringLiteral("全局间隔"), m_intervalSpin},
+        {QStringLiteral("执行次数"), m_countSpin}
+    };
+    for (int i = 0; i < fields.size(); ++i) {
+        auto* label = new QLabel(fields[i].first, group);
+        label->setBuddy(fields[i].second);
+        layout->addWidget(label, i / 2, (i % 2) * 2);
+        layout->addWidget(fields[i].second, i / 2, (i % 2) * 2 + 1);
+    }
+    layout->setColumnStretch(1, 1);
+    layout->setColumnStretch(3, 1);
+    m_randomizeCheck = new QCheckBox(QStringLiteral("随机偏移"), group);
     m_randomizeCheck->setToolTip(QStringLiteral("间隔增加随机扰动，位置偏移 ±5 像素。"));
     m_jitterRangeSpin = new QSpinBox(group);
+    m_jitterRangeSpin->setButtonSymbols(QAbstractSpinBox::PlusMinus);
     m_jitterRangeSpin->setRange(1, 500);
     m_jitterRangeSpin->setValue(10);
     m_jitterRangeSpin->setPrefix(QStringLiteral("± "));
     m_jitterRangeSpin->setSuffix(QStringLiteral(" ms"));
     m_jitterRangeSpin->setEnabled(false);
-    layout->addRow(m_randomizeCheck);
-    layout->addRow(QStringLiteral("间隔扰动"), m_jitterRangeSpin);
+    layout->addWidget(m_randomizeCheck, 2, 2);
+    layout->addWidget(m_jitterRangeSpin, 2, 3);
     connect(m_randomizeCheck, &QCheckBox::toggled, m_jitterRangeSpin, &QSpinBox::setEnabled);
     return group;
 }
@@ -338,8 +298,10 @@ QGroupBox* MainWindow::createConfigGroupBox()
 QGroupBox* MainWindow::createPositionGroupBox()
 {
     auto* group = new QGroupBox(QStringLiteral("点击序列"), this);
+    group->setToolTip(QStringLiteral("点位跟随绑定控件移动，并按客户区尺寸换算。坐标使用录制时的绑定控件客户区作为参考。"));
     auto* layout = new QVBoxLayout(group);
-    layout->setSpacing(12);
+    layout->setContentsMargins(8, 4, 8, 6);
+    layout->setSpacing(6);
     auto* heading = new QHBoxLayout();
     m_positionLabel = new QLabel(QStringLiteral("鼠标坐标：(0, 0)"), group);
     m_positionLabel->setObjectName(QStringLiteral("muted"));
@@ -349,45 +311,43 @@ QGroupBox* MainWindow::createPositionGroupBox()
     heading->addStretch();
     heading->addWidget(m_pointCountLabel);
     layout->addLayout(heading);
-    auto* hint = new QLabel(QStringLiteral("按列表顺序循环点击。双击编辑坐标，右键设置独立间隔。"), group);
-    hint->setObjectName(QStringLiteral("muted"));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
     auto* manual = new QHBoxLayout();
     m_manualXSpin = new QSpinBox(group);
     m_manualYSpin = new QSpinBox(group);
     for (auto* spin : {m_manualXSpin, m_manualYSpin}) {
-        spin->setRange(0, 9999);
+        spin->setButtonSymbols(QAbstractSpinBox::PlusMinus);
+        spin->setRange(0, 32767);
         spin->setMinimumWidth(80);
     }
-    auto* xLabel = new QLabel(QStringLiteral("X"), group);
+    auto* xLabel = new QLabel(QStringLiteral("窗口 X"), group);
     auto* yLabel = new QLabel(QStringLiteral("Y"), group);
     xLabel->setBuddy(m_manualXSpin);
     yLabel->setBuddy(m_manualYSpin);
     m_manualXSpin->setAccessibleName(QStringLiteral("手动 X 坐标"));
     m_manualYSpin->setAccessibleName(QStringLiteral("手动 Y 坐标"));
     m_addManualBtn = new QPushButton(QStringLiteral("添加点位"), group);
-    m_addManualBtn->setToolTip(QStringLiteral("添加绝对屏幕坐标，手动点位使用左键。"));
+    m_addManualBtn->setToolTip(QStringLiteral("输入所选窗口的客户区坐标，自动绑定对应控件。"));
     connect(m_addManualBtn, &QPushButton::clicked, this, &MainWindow::onAddManualCoordinateClicked);
     manual->addWidget(xLabel);
     manual->addWidget(m_manualXSpin, 1);
     manual->addWidget(yLabel);
     manual->addWidget(m_manualYSpin, 1);
     manual->addWidget(m_addManualBtn);
-    layout->addLayout(manual);
-    auto* recording = new QHBoxLayout();
+
     m_recordBtn = new QPushButton(QStringLiteral("开始录制"), group);
     m_recordBtn->setCheckable(true);
+    m_recordBtn->setObjectName(QStringLiteral("record"));
     m_recordStatusLabel = new QLabel(QStringLiteral("未录制"), group);
     m_recordStatusLabel->setObjectName(QStringLiteral("muted"));
-    recording->addWidget(m_recordBtn);
-    recording->addWidget(m_recordStatusLabel, 1);
+    manual->addSpacing(12);
+    manual->addWidget(m_recordBtn);
+    manual->addWidget(m_recordStatusLabel, 1);
     connect(m_recordBtn, &QPushButton::toggled, this, &MainWindow::onRecordToggled);
-    layout->addLayout(recording);
+    layout->addLayout(manual);
     m_sequenceTable = new QTableWidget(0, 6, group);
     m_sequenceTable->setObjectName(QStringLiteral("sequenceTable"));
     m_sequenceTable->setAccessibleName(QStringLiteral("点击点位表格"));
-    m_sequenceTable->setHorizontalHeaderLabels({QStringLiteral("序号"), QStringLiteral("按键"), QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("间隔"), QStringLiteral("绑定窗口")});
+    m_sequenceTable->setHorizontalHeaderLabels({QStringLiteral("序号"), QStringLiteral("按键"), QStringLiteral("绑定 X"), QStringLiteral("绑定 Y"), QStringLiteral("后置间隔"), QStringLiteral("绑定窗口")});
     m_sequenceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_sequenceTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_sequenceTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -398,7 +358,7 @@ QGroupBox* MainWindow::createPositionGroupBox()
     m_sequenceTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_sequenceTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
     m_sequenceTable->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_sequenceTable->setMinimumHeight(160);
+    m_sequenceTable->setMinimumHeight(60);
     connect(m_sequenceTable, &QTableWidget::customContextMenuRequested, this, &MainWindow::onSequenceContextMenuRequested);
     connect(m_sequenceTable, &QTableWidget::cellDoubleClicked, this, &MainWindow::onSequenceItemDoubleClicked);
     layout->addWidget(m_sequenceTable, 1);
@@ -407,6 +367,14 @@ QGroupBox* MainWindow::createPositionGroupBox()
     m_moveUpBtn = new QPushButton(style()->standardIcon(QStyle::SP_ArrowUp), QStringLiteral("上移"), group);
     m_moveDownBtn = new QPushButton(style()->standardIcon(QStyle::SP_ArrowDown), QStringLiteral("下移"), group);
     m_clearSeqBtn = new QPushButton(QStringLiteral("清空"), group);
+    m_editPointBtn = new QPushButton(QStringLiteral("编辑点位"), group);
+    m_intervalBtn = new QPushButton(QStringLiteral("设置间隔"), group);
+    editing->addWidget(m_editPointBtn);
+    editing->addWidget(m_intervalBtn);
+    connect(m_editPointBtn, &QPushButton::clicked, this, [this]() {
+        onSequenceItemDoubleClicked(m_sequenceTable->currentRow(), 0);
+    });
+    connect(m_intervalBtn, &QPushButton::clicked, this, &MainWindow::onEditInterval);
     editing->addWidget(m_deleteSeqBtn);
     editing->addWidget(m_moveUpBtn);
     editing->addWidget(m_moveDownBtn);
@@ -424,16 +392,17 @@ QGroupBox* MainWindow::createTargetWindowGroupBox()
 {
     auto* group = new QGroupBox(QStringLiteral("目标窗口"), this);
     auto* layout = new QVBoxLayout(group);
-    layout->setSpacing(10);
+    layout->setContentsMargins(8, 4, 8, 6);
+    layout->setSpacing(8);
     m_currentWindowLabel = new QLabel(QStringLiteral("当前窗口：等待执行"), group);
     m_currentWindowLabel->setObjectName(QStringLiteral("muted"));
-    m_currentWindowLabel->setWordWrap(true);
-    layout->addWidget(m_currentWindowLabel);
+    m_currentWindowLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    statusBar()->addPermanentWidget(m_currentWindowLabel, 1);
     auto* windowRow = new QHBoxLayout();
     m_targetWindowCombo = new QComboBox(group);
     m_targetWindowCombo->setMinimumContentsLength(10);
     m_targetWindowCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_targetWindowCombo->addItem(QStringLiteral("自动检测"), qulonglong(0));
+    m_targetWindowCombo->addItem(QStringLiteral("选择目标窗口"), qulonglong(0));
     m_targetWindowCombo->setAccessibleName(QStringLiteral("绑定目标窗口"));
     m_refreshWindowsBtn = new QPushButton(style()->standardIcon(QStyle::SP_BrowserReload), QString(), group);
     m_refreshWindowsBtn->setToolTip(QStringLiteral("刷新窗口列表"));
@@ -443,20 +412,20 @@ QGroupBox* MainWindow::createTargetWindowGroupBox()
     layout->addLayout(windowRow);
     connect(m_refreshWindowsBtn, &QPushButton::clicked, this, &MainWindow::onRefreshWindowsClicked);
     connect(m_targetWindowCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::onTargetWindowSelected);
-    auto* label = new QLabel(QStringLiteral("元素文本"), group);
+    auto* label = new QLabel(QStringLiteral("控件"), group);
     m_elementTextEdit = new QLineEdit(group);
     label->setBuddy(m_elementTextEdit);
     m_elementTextEdit->setPlaceholderText(QStringLiteral("输入原生控件上的文字"));
-    layout->addWidget(label);
     auto* elementRow = new QHBoxLayout();
     m_findElementBtn = new QPushButton(QStringLiteral("查找"), group);
+    elementRow->addWidget(label);
     elementRow->addWidget(m_elementTextEdit, 1);
     elementRow->addWidget(m_findElementBtn);
     layout->addLayout(elementRow);
     connect(m_findElementBtn, &QPushButton::clicked, this, &MainWindow::onFindElementClicked);
     m_elementInfoLabel = new QLabel(QStringLiteral("录制点位使用各自记录的窗口绑定。"), group);
     m_elementInfoLabel->setObjectName(QStringLiteral("muted"));
-    m_elementInfoLabel->setWordWrap(true);
+    m_elementInfoLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     layout->addWidget(m_elementInfoLabel);
     return group;
 }
@@ -464,8 +433,6 @@ QGroupBox* MainWindow::createTargetWindowGroupBox()
 ClickConfig MainWindow::getConfig() const
 {
     ClickConfig config;
-    config.targetX = m_targetX;
-    config.targetY = m_targetY;
     config.buttonType = m_buttonCombo->currentData().toString();
     config.clickType = m_clickTypeCombo->currentData().toString();
     config.clickMethod = static_cast<ClickMethod>(m_clickMethodCombo->currentData().toInt());  // v2.2: restored
@@ -476,13 +443,6 @@ ClickConfig MainWindow::getConfig() const
 
     // Use stored sequence points
     config.sequencePoints = m_sequencePoints;
-
-    // Auto-detect mode: if sequence has points, use Sequence mode; otherwise FixedPosition
-    if (config.sequencePoints.size() > 0) {
-        config.mode = ClickMode::Sequence;
-    } else {
-        config.mode = ClickMode::FixedPosition;
-    }
 
     return config;
 }
@@ -507,8 +467,6 @@ ClickAction MainWindow::getActionFromConfig() const
 void MainWindow::applyConfigToEngine()
 {
     ClickConfig config = getConfig();
-    m_clickEngine->setMode(config.mode);
-    m_clickEngine->setPosition(config.targetX, config.targetY);
     m_clickEngine->setSequence(config.sequencePoints);
     m_clickEngine->setButton(getButtonFromConfig());
     m_clickEngine->setAction(getActionFromConfig());
@@ -522,7 +480,6 @@ void MainWindow::applyConfigToEngine()
     m_clickEngine->setClickMethod(config.clickMethod);
 
     // Always synchronize the UI target, including clearing a previous element.
-    m_clickEngine->setTargetWindow(m_targetWindowId);
     m_clickEngine->setTargetElement(m_hasTargetElement ? m_targetElement : ElementInfo{});
 }
 
@@ -554,6 +511,7 @@ void MainWindow::onStartClicked()
     m_errorMessage.clear();
     applyConfigToEngine();
     m_clickEngine->start();
+    if (!m_clickEngine->isRunning()) return;
     setStatus(QStringLiteral("运行中"), QStringLiteral("running"));
     m_clickCountLabel->setText(QStringLiteral("已执行 0 次"));
     statusBar()->showMessage(QStringLiteral("运行中 · F6 停止，F7 暂停"));
@@ -564,6 +522,7 @@ void MainWindow::onStopClicked()
 {
     if (!m_clickEngine->isRunning()) return;
     m_clickEngine->stop();
+    if (!m_errorMessage.isEmpty()) return;
     setStatus(QStringLiteral("已停止"), QStringLiteral("idle"));
     m_clickCountLabel->setText(QStringLiteral("已执行 %1 次").arg(m_clickEngine->getTotalClicks()));
     statusBar()->showMessage(QStringLiteral("已停止 · 总执行 %1 次").arg(m_clickEngine->getTotalClicks()));
@@ -575,10 +534,12 @@ void MainWindow::onPauseClicked()
     if (!m_clickEngine->isRunning()) return;
     if (m_clickEngine->isPaused()) {
         m_clickEngine->resume();
+        if (!m_clickEngine->isRunning()) return;
         setStatus(QStringLiteral("运行中"), QStringLiteral("running"));
         statusBar()->showMessage(QStringLiteral("运行中 · F6 停止，F7 暂停"));
     } else {
         m_clickEngine->pause();
+        if (!m_clickEngine->isRunning()) return;
         setStatus(QStringLiteral("已暂停"), QStringLiteral("paused"));
         statusBar()->showMessage(QStringLiteral("已暂停 · F7 继续，F6 停止"));
     }
@@ -601,31 +562,23 @@ void MainWindow::onEngineFinished()
     updateControls();
 }
 
-void MainWindow::setWindowStayOnTop(bool enabled)
-{
-    Qt::WindowFlags flags = windowFlags();
-    if (enabled) {
-        flags |= Qt::WindowStaysOnTopHint;
-    } else {
-        flags &= ~Qt::WindowStaysOnTopHint;
-    }
-    setWindowFlags(flags);
-    show();  // Required after changing window flags
-}
-
 void MainWindow::onAddManualCoordinateClicked()
 {
     if (!canEditSequence()) return;
     int x = m_manualXSpin->value();
     int y = m_manualYSpin->value();
 
-    // Create a SequencePoint without window binding
-    SequencePoint point{};
-    point.screenX = x;
-    point.screenY = y;
-    point.button = RecordedButton::Left;  // Default to left button
-    point.windowId = 0;  // No window binding
-
+    auto anchor = m_platformAdapter->bindPoint(m_targetWindowId, QPoint(x, y), PointSpace::Client);
+    if (!anchor) {
+        m_errorMessage = QStringLiteral("坐标不在目标窗口的有效客户区，请检查窗口与坐标。");
+        updateControls();
+        return;
+    }
+    SequencePoint point;
+    point.anchor = *anchor;
+    point.windowTitle = QString::fromStdWString(m_platformAdapter->getWindowTitleW(anchor->root));
+    point.button = static_cast<RecordedButton>(getButtonFromConfig());
+    m_errorMessage.clear();
     m_sequencePoints.append(point);
     updateSequenceListDisplay();
 }
@@ -638,7 +591,7 @@ void MainWindow::onRecordToggled(bool enabled)
             m_recordBtn->setChecked(false);
             return;
         }
-        m_lastRecordTime = QDateTime();
+        m_hasLastRecordTime = false;
         const bool success = m_platformAdapter->startMouseHook([this](const RecordedClick& click) {
             onMouseClickRecorded(click);
         });
@@ -673,33 +626,21 @@ void MainWindow::onMouseClickRecorded(const RecordedClick& click)
 {
     if (!m_isRecording) return;
 
-    // Create SequencePoint with full information
-    SequencePoint point{};
-    point.screenX = click.x;
-    point.screenY = click.y;
+    auto anchor = m_platformAdapter->bindPoint(click.windowId, QPoint(click.x, click.y), PointSpace::Screen);
+    if (!anchor) {
+        statusBar()->showMessage(QStringLiteral("已跳过非客户区或无效窗口上的点击。"), 3000);
+        return;
+    }
+    SequencePoint point;
+    point.anchor = *anchor;
     point.button = click.button;
-
-    // v2.2: Calculate interval from last recorded point
-    QDateTime now = QDateTime::currentDateTime();
-    if (!m_sequencePoints.isEmpty() && m_lastRecordTime.isValid()) {
-        // Calculate time difference in milliseconds
-        qint64 elapsedMs = m_lastRecordTime.msecsTo(now);
-        point.intervalMs = static_cast<int>(elapsedMs);
-        if (point.intervalMs < 0) point.intervalMs = 0;  // Sanity check
+    point.windowTitle = QString::fromStdWString(m_platformAdapter->getWindowTitleW(anchor->root));
+    if (m_hasLastRecordTime && !m_sequencePoints.isEmpty()) {
+        const unsigned long elapsed = click.timestamp - m_lastRecordTime;
+        m_sequencePoints.last().intervalMs = static_cast<int>(qMin(elapsed, 60000UL));
     }
-    m_lastRecordTime = now;
-
-    // Capture window information
-    point.windowId = click.windowId;
-    if (point.windowId != 0) {
-        WindowInfo winInfo = m_platformAdapter->getWindowInfo(point.windowId);
-        point.windowTitle = winInfo.title;
-        point.processName = winInfo.processName;
-
-        // Calculate relative coordinates
-        point.relX = click.x - winInfo.x;
-        point.relY = click.y - winInfo.y;
-    }
+    m_lastRecordTime = click.timestamp;
+    m_hasLastRecordTime = true;
 
     // Store the SequencePoint
     m_sequencePoints.append(point);
@@ -738,7 +679,7 @@ void MainWindow::onRefreshWindowsClicked()
     {
         const QSignalBlocker blocker(m_targetWindowCombo);
         m_targetWindowCombo->clear();
-        m_targetWindowCombo->addItem(QStringLiteral("自动检测"), qulonglong(0));
+        m_targetWindowCombo->addItem(QStringLiteral("选择目标窗口"), qulonglong(0));
         for (const auto& window : m_platformAdapter->listWindows()) {
             if (window.id == static_cast<uintptr_t>(winId())) continue;
             const QString title = QString::fromStdWString(window.title);
@@ -772,7 +713,7 @@ void MainWindow::onFindElementClicked()
 {
     if (!canEditSequence() || !m_targetWindowId || m_elementTextEdit->text().trimmed().isEmpty()) return;
     m_targetElement = m_platformAdapter->findElementByText(m_targetWindowId, m_elementTextEdit->text().toStdWString());
-    m_hasTargetElement = m_targetElement.windowId != 0;
+    m_hasTargetElement = m_targetElement.anchor.receiver != 0;
     m_errorMessage.clear();
     m_elementInfoLabel->setText(m_hasTargetElement
         ? QStringLiteral("已定位“%1”。执行时优先点击此元素。修改文本或切换窗口可取消定位。").arg(QString::fromStdWString(m_targetElement.text).left(20))
@@ -824,12 +765,12 @@ void MainWindow::onSequenceItemDoubleClicked(int row, int column)
     auto* layout = new QFormLayout(&dialog);
     auto* xSpin = new QSpinBox(&dialog);
     auto* ySpin = new QSpinBox(&dialog);
-    xSpin->setRange(0, 9999);
-    ySpin->setRange(0, 9999);
-    xSpin->setValue(m_sequencePoints.at(row).screenX);
-    ySpin->setValue(m_sequencePoints.at(row).screenY);
-    layout->addRow(QStringLiteral("屏幕 X"), xSpin);
-    layout->addRow(QStringLiteral("屏幕 Y"), ySpin);
+    xSpin->setRange(0, qMin(32767, m_sequencePoints.at(row).anchor.referenceSize.width() - 1));
+    ySpin->setRange(0, qMin(32767, m_sequencePoints.at(row).anchor.referenceSize.height() - 1));
+    xSpin->setValue(m_sequencePoints.at(row).anchor.point.x());
+    ySpin->setValue(m_sequencePoints.at(row).anchor.point.y());
+    layout->addRow(QStringLiteral("绑定控件 X"), xSpin);
+    layout->addRow(QStringLiteral("绑定控件 Y"), ySpin);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("确定"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
@@ -843,13 +784,7 @@ void MainWindow::onSequenceItemDoubleClicked(int row, int column)
     updateControls();
     if (!accepted || row >= m_sequencePoints.size()) return;
     SequencePoint& point = m_sequencePoints[row];
-    point.screenX = xSpin->value();
-    point.screenY = ySpin->value();
-    if (point.windowId != 0) {
-        const WindowInfo info = m_platformAdapter->getWindowInfo(point.windowId);
-        point.relX = point.screenX - info.x;
-        point.relY = point.screenY - info.y;
-    }
+    point.anchor.point = QPoint(xSpin->value(), ySpin->value());
     updateSequenceListDisplay();
     m_sequenceTable->selectRow(row);
 }
@@ -883,25 +818,29 @@ void MainWindow::onSequenceContextMenuRequested(const QPoint& pos)
     } else if (chosen == down) {
         onMoveSequenceItemDown();
     } else if (chosen == interval) {
-        QInputDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("设置间隔"));
-        dialog.setLabelText(QStringLiteral("点击后等待（毫秒）；0 表示使用全局间隔"));
-        dialog.setInputMode(QInputDialog::IntInput);
-        dialog.setIntRange(0, 60000);
-        dialog.setIntValue(m_sequencePoints.at(row).intervalMs);
-        dialog.setIntStep(100);
-        dialog.setOkButtonText(QStringLiteral("确定"));
-        dialog.setCancelButtonText(QStringLiteral("取消"));
-        m_editingPoint = true;
-        updateControls();
-        const bool accepted = dialog.exec() == QDialog::Accepted;
-        m_editingPoint = false;
-        updateControls();
-        if (accepted && row < m_sequencePoints.size()) {
-            m_sequencePoints[row].intervalMs = dialog.intValue();
-            updateSequenceListDisplay();
-        }
+        onEditInterval();
     }
+}
+
+void MainWindow::onEditInterval()
+{
+    const int row = m_sequenceTable->currentRow();
+    if (!canEditSequence() || row < 0 || row >= m_sequencePoints.size()) return;
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("设置间隔"));
+    dialog.setLabelText(QStringLiteral("点击后等待（毫秒），0 使用全局间隔"));
+    dialog.setInputMode(QInputDialog::IntInput);
+    dialog.setIntRange(0, 60000);
+    dialog.setIntValue(m_sequencePoints.at(row).intervalMs);
+    dialog.setOkButtonText(QStringLiteral("确定"));
+    dialog.setCancelButtonText(QStringLiteral("取消"));
+    m_editingPoint = true;
+    updateControls();
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    m_editingPoint = false;
+    if (accepted && row < m_sequencePoints.size())
+        m_sequencePoints[row].intervalMs = dialog.intValue();
+    updateSequenceListDisplay();
 }
 
 void MainWindow::updateSequenceListDisplay()
@@ -915,9 +854,9 @@ void MainWindow::updateSequenceListDisplay()
         const QString button = point.button == RecordedButton::Left ? QStringLiteral("左键")
             : point.button == RecordedButton::Right ? QStringLiteral("右键") : QStringLiteral("中键");
         const QString interval = point.intervalMs > 0 ? QString::number(point.intervalMs) + QStringLiteral(" ms") : QStringLiteral("全局");
-        const QString window = point.windowId == 0 ? QStringLiteral("无绑定")
-            : point.windowTitle.empty() ? QStringLiteral("无标题窗口") : QString::fromStdWString(point.windowTitle);
-        const QStringList values = {QString::number(row + 1), button, QString::number(point.screenX), QString::number(point.screenY), interval, window};
+        const QString window = point.anchor.root == 0 ? QStringLiteral("无绑定")
+            : point.windowTitle.isEmpty() ? QStringLiteral("无标题窗口") : point.windowTitle;
+        const QStringList values = {QString::number(row + 1), button, QString::number(point.anchor.point.x()), QString::number(point.anchor.point.y()), interval, window};
         for (int column = 0; column < values.size(); ++column) {
             auto* item = new QTableWidgetItem(values.at(column));
             item->setToolTip(values.at(column));
@@ -970,15 +909,17 @@ void MainWindow::updateControls()
     m_stopBtn->setEnabled(running);
     m_configGroup->setEnabled(editable);
     m_targetGroup->setEnabled(editable);
-    m_buttonCombo->setEnabled(editable && (m_sequencePoints.isEmpty() || m_hasTargetElement));
-    m_buttonCombo->setToolTip(QStringLiteral("序列使用每个点位各自的按键；手动点位沿用左键。"));
+    m_buttonCombo->setEnabled(editable);
+    m_buttonCombo->setToolTip(QStringLiteral("设置新添加点位或元素定位的按键，已录制点位保留各自按键。"));
     m_jitterRangeSpin->setEnabled(editable && m_randomizeCheck->isChecked());
     m_findElementBtn->setEnabled(editable && m_targetWindowId != 0 && !m_elementTextEdit->text().trimmed().isEmpty());
     m_manualXSpin->setEnabled(editable);
     m_manualYSpin->setEnabled(editable);
-    m_addManualBtn->setEnabled(editable);
+    m_addManualBtn->setEnabled(editable && m_targetWindowId != 0);
     m_recordBtn->setEnabled(!running && !m_editingPoint);
     m_sequenceTable->setEnabled(!running && !m_editingPoint);
+    m_editPointBtn->setEnabled(editable && validRow);
+    m_intervalBtn->setEnabled(editable && validRow);
     m_deleteSeqBtn->setEnabled(editable && validRow);
     m_moveUpBtn->setEnabled(editable && validRow && selected > 0);
     m_moveDownBtn->setEnabled(editable && validRow && selected + 1 < m_sequencePoints.size());
@@ -992,4 +933,5 @@ void MainWindow::updateControls()
     } else {
         m_validationLabel->setText(reason.isEmpty() ? QStringLiteral("配置已就绪。F6 开始 / 停止，F7 暂停 / 继续。") : reason);
     }
+    m_validationLabel->setToolTip(m_validationLabel->text());
 }

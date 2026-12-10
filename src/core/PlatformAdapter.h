@@ -5,6 +5,9 @@
 #include <string>
 #include <vector>
 #include <QPoint>
+#include <QSize>
+#include <optional>
+#include <cstdint>
 #include <QString>
 
 enum class MouseButton {
@@ -29,7 +32,7 @@ enum class ClickMode {
 };
 
 enum class ClickMethod {
-    NoInterference,  // No interference - direct message to window (PostMessage)
+    NoInterference,  // No interference - direct message to the bound client
     SimulateMouse,   // Simulate physical mouse (SendInput)
     Auto             // Auto select based on situation
 };
@@ -50,55 +53,54 @@ inline MouseButton toMouseButton(RecordedButton rb) {
     return MouseButton::Left;  // Default
 }
 
-// Enhanced sequence point with window binding
+// Reference pixels are in the receiving window's client coordinate system.
+struct WindowAnchor {
+    uintptr_t root = 0;
+    uintptr_t receiver = 0;
+    unsigned long processId = 0;
+    unsigned long threadId = 0;
+    unsigned short classAtom = 0;
+    QSize referenceSize;
+    QPoint point;
+};
+
 struct SequencePoint {
-    int screenX, screenY;           // Absolute screen coordinates at recording time
-    RecordedButton button;          // Mouse button used
-
-    // Window binding (0 means no binding / absolute screen coordinates)
-    uintptr_t windowId;
-    int relX, relY;                 // Coordinates relative to window top-left
-
-    // Window identification (Unicode)
-    std::wstring windowTitle;       // Window title for display and matching
-    std::wstring processName;       // Process name for additional matching
-
-    // User customization
-    QString userLabel;              // Optional custom label (e.g., "Button OK")
-    int intervalMs = 0;             // v2.2: Per-point interval (0 = use global)
+    WindowAnchor anchor;
+    QString windowTitle;
+    RecordedButton button = RecordedButton::Left;
+    int intervalMs = 0;  // Wait after this point; zero uses the global interval.
 };
 
 struct RecordedClick {
     int x, y;
     RecordedButton button;
-    uintptr_t windowId;             // Window under cursor when clicked
+    uintptr_t windowId;
+    unsigned long timestamp;
 };
 
 struct WindowInfo {
     uintptr_t id = 0;
-    std::wstring title;             // Unicode window title
-    std::wstring processName;       // Unicode process name
-    int x = 0, y = 0, width = 0, height = 0;
+    std::wstring title;
 };
 
 struct ElementInfo {
-    uintptr_t windowId;
-    std::wstring text;              // Unicode element text
-    std::wstring className;         // Unicode class name
-    int relativeX, relativeY;       // Position relative to parent window
-    int width, height;
+    WindowAnchor anchor;
+    std::wstring text;
 };
+
+enum class PointSpace { Screen, Client };
 
 class PlatformAdapter
 {
 public:
     virtual ~PlatformAdapter() = default;
 
-    // Mouse operations
-    virtual void simulateClick(int x, int y, MouseButton button, ClickAction action, int holdDuration = 100) = 0;
-    virtual void simulateClickNoInterference(int x, int y, MouseButton button, ClickAction action, ClickMethod method = ClickMethod::NoInterference) = 0;
-    virtual void simulateClickToWindow(uintptr_t windowId, int relX, int relY, MouseButton button, ClickAction action) = 0;  // Direct window message
-    virtual void simulateMouseMove(int x, int y) = 0;
+    virtual std::optional<WindowAnchor> bindPoint(uintptr_t root, QPoint point, PointSpace space) = 0;
+    // A tap sends both edges. For a hold, release the original recipient even on cancellation.
+    virtual QString press(const WindowAnchor& anchor, QPoint offset, MouseButton button,
+                          ClickMethod method, bool doubleClick, bool hold, QPoint& delivered) = 0;
+    virtual QString release(const WindowAnchor& anchor, MouseButton button,
+                            ClickMethod method, QPoint delivered) = 0;
     virtual QPoint getMousePosition() = 0;
 
     // Hotkey operations
@@ -106,36 +108,15 @@ public:
     virtual bool unregisterHotkey(int id) = 0;
     virtual bool handleHotkeyEvent(int id) = 0;
 
-    // Window operations
-    virtual WindowInfo getActiveWindow() = 0;
     virtual std::vector<WindowInfo> listWindows() = 0;
-    virtual bool setForegroundWindow(uintptr_t windowId) = 0;
-    virtual uintptr_t getForegroundWindowId() = 0;
-
-    // Unicode title (preferred)
     virtual std::wstring getWindowTitleW(uintptr_t windowId) = 0;
-    // Legacy ANSI (for compatibility)
-    virtual std::string getWindowTitle(uintptr_t windowId) = 0;
-
-    virtual QPoint getWindowPosition(uintptr_t windowId) = 0;
-    virtual WindowInfo getWindowInfo(uintptr_t windowId) = 0;
-
-    // Minimized window handling - uses GetWindowPlacement for correct position
     virtual bool isWindowMinimized(uintptr_t windowId) = 0;
-    virtual WindowInfo getWindowPlacementInfo(uintptr_t windowId) = 0;
-
-    virtual uintptr_t getWindowAtPoint(int x, int y) = 0;
-
-    // Window highlight for visual feedback
-    virtual void highlightWindow(uintptr_t windowId, int durationMs = 500) = 0;
-
     // Recording operations
     virtual bool startMouseHook(std::function<void(const RecordedClick&)> callback) = 0;
     virtual void stopMouseHook() = 0;
 
     // Element finding operations
     virtual ElementInfo findElementByText(uintptr_t windowId, const std::wstring& text) = 0;
-    virtual void clickElement(uintptr_t elementId, MouseButton button, ClickAction action) = 0;
 };
 
 #endif // PLATFORMADAPTER_H

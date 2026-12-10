@@ -3,11 +3,7 @@
 
 #include "PlatformAdapter.h"
 #include <QHash>
-#include <QWidget>
-#include <QEventLoop>
-#include <QTimer>
 #include <windows.h>
-#include <psapi.h>
 
 class WindowsPlatformAdapter : public PlatformAdapter
 {
@@ -15,37 +11,25 @@ public:
     WindowsPlatformAdapter();
     ~WindowsPlatformAdapter() override;
 
-    void simulateClick(int x, int y, MouseButton button, ClickAction action, int holdDuration = 100) override;
-    void simulateClickNoInterference(int x, int y, MouseButton button, ClickAction action, ClickMethod method = ClickMethod::NoInterference) override;
-    void simulateClickToWindow(uintptr_t windowId, int relX, int relY, MouseButton button, ClickAction action) override;
-    void simulateMouseMove(int x, int y) override;
+    std::optional<WindowAnchor> bindPoint(uintptr_t root, QPoint point, PointSpace space) override;
+    QString press(const WindowAnchor& anchor, QPoint offset, MouseButton button,
+                  ClickMethod method, bool doubleClick, bool hold, QPoint& delivered) override;
+    QString release(const WindowAnchor& anchor, MouseButton button,
+                    ClickMethod method, QPoint delivered) override;
     QPoint getMousePosition() override;
 
     bool registerHotkey(int id, int key, int modifiers, std::function<void()> callback) override;
     bool unregisterHotkey(int id) override;
     bool handleHotkeyEvent(int id) override;
 
-    WindowInfo getActiveWindow() override;
     std::vector<WindowInfo> listWindows() override;
-    bool setForegroundWindow(uintptr_t windowId) override;
-    uintptr_t getForegroundWindowId() override;
     std::wstring getWindowTitleW(uintptr_t windowId) override;
-    std::string getWindowTitle(uintptr_t windowId) override;
-    QPoint getWindowPosition(uintptr_t windowId) override;
-    WindowInfo getWindowInfo(uintptr_t windowId) override;
-
-    // Minimized window handling
     bool isWindowMinimized(uintptr_t windowId) override;
-    WindowInfo getWindowPlacementInfo(uintptr_t windowId) override;
-
-    uintptr_t getWindowAtPoint(int x, int y) override;
-    void highlightWindow(uintptr_t windowId, int durationMs = 500) override;
 
     bool startMouseHook(std::function<void(const RecordedClick&)> callback) override;
     void stopMouseHook() override;
 
     ElementInfo findElementByText(uintptr_t windowId, const std::wstring& text) override;
-    void clickElement(uintptr_t elementId, MouseButton button, ClickAction action) override;
 
 private:
     struct HotkeyBinding {
@@ -55,9 +39,6 @@ private:
         std::function<void()> callback;
     };
 
-    void sendMouseEvent(DWORD flags, DWORD data = 0);
-    void nonBlockingWait(int ms);  // v2.2: non-blocking wait that processes Qt events
-    DWORD mapMouseButton(MouseButton button);
     int mapKeyToVirtualKey(int key);
     int mapModifiersToModFlags(int modifiers);
     bool shouldFilterClick(int x, int y);  // Check if click is inside AutoClicker window
@@ -65,7 +46,6 @@ private:
     bool matchesHotkey(const HotkeyBinding& binding, DWORD virtualKey) const;
 
     QHash<int, HotkeyBinding> m_hotkeyBindings;
-    HWND m_hwnd;
     HHOOK m_keyboardHook = nullptr;
     HHOOK m_mouseHook = nullptr;
     std::function<void(const RecordedClick&)> m_mouseHookCallback;

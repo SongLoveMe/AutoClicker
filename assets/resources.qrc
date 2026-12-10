@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file>autoclicker.png</file>
+        <file>spin-plus.png</file>
+        <file>spin-minus.png</file>
+    </qresource>
+</RCC>

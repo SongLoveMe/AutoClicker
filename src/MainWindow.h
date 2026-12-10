@@ -11,15 +11,11 @@
 #include <QTableWidget>
 #include <QLineEdit>
 #include <QTimer>
-#include <QDateTime>  // v2.2: for recording time intervals
 #include <memory>
 #include "core/PlatformAdapter.h"
 #include "core/ClickEngine.h"
 
 struct ClickConfig {
-    ClickMode mode = ClickMode::FixedPosition;
-    int targetX = 0;
-    int targetY = 0;
     QList<SequencePoint> sequencePoints;  // Enhanced sequence with window binding
     QString buttonType = "left";
     QString clickType = "single";
@@ -35,7 +31,7 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, std::shared_ptr<PlatformAdapter> platform = {});
     ~MainWindow();
 
     ClickConfig getConfig() const;
@@ -53,7 +49,6 @@ private slots:
     void onRefreshWindowsClicked();
     void onTargetWindowSelected(int index);
     void onFindElementClicked();
-    // Removed: onStayOnTopToggled - stay on top is now always enabled
     void updateMousePosition();
     void updateCurrentWindow();
     void onClickPerformed(int x, int y, uintptr_t windowId);
@@ -65,6 +60,7 @@ private slots:
     void onMoveSequenceItemUp();
     void onMoveSequenceItemDown();
     void onSequenceItemDoubleClicked(int row, int column);
+    void onEditInterval();
     void onSequenceContextMenuRequested(const QPoint& pos);
 
 private:
@@ -75,7 +71,6 @@ private:
     void setupClickEngine();
     void setupWindowUpdateTimer();
     void applyConfigToEngine();
-    void setWindowStayOnTop(bool enabled);
     QGroupBox* createConfigGroupBox();
     QGroupBox* createPositionGroupBox();
     QGroupBox* createTargetWindowGroupBox();
@@ -107,8 +102,6 @@ private:
     QCheckBox* m_randomizeCheck;        // Combined: interval jitter + position offset
     QSpinBox* m_jitterRangeSpin;        // Randomize range (+/- ms)
     QSpinBox* m_countSpin;
-    // Removed: m_antiDetectCheck - merged into m_randomizeCheck
-    // Removed: m_stayOnTopCheck - always enabled now
 
     QLabel* m_positionLabel;
     QSpinBox* m_manualXSpin;        // Manual X coordinate input
@@ -117,21 +110,21 @@ private:
     QPushButton* m_recordBtn;       // Record mode toggle button
     QLabel* m_recordStatusLabel;    // Recording status label
     bool m_isRecording = false;
-    QDateTime m_lastRecordTime;  // v2.2: for calculating interval between recorded points
+    unsigned long m_lastRecordTime = 0;
+    bool m_hasLastRecordTime = false;
 
     // Sequence editing buttons
     QPushButton* m_deleteSeqBtn;    // Delete selected item
     QPushButton* m_moveUpBtn;       // Move item up
     QPushButton* m_moveDownBtn;     // Move item down
+    QPushButton* m_editPointBtn = nullptr;
+    QPushButton* m_intervalBtn = nullptr;
     QPushButton* m_clearSeqBtn;     // Clear all
     QTableWidget* m_sequenceTable;
 
     // Enhanced sequence storage
     QList<SequencePoint> m_sequencePoints;  // Full sequence data
 
-    int m_targetX;
-    int m_targetY;
-    bool m_stayOnTop = false;
 
     // Target window binding
     QLabel* m_currentWindowLabel;

@@ -2,10 +2,10 @@
 #include <QApplication>
 #include <QGuiApplication>
 #include <QDebug>
-#include <QThread>
+#include <algorithm>
+#include <climits>
 
 WindowsPlatformAdapter::WindowsPlatformAdapter()
-    : m_hwnd(nullptr)
 {
 }
 
@@ -23,249 +23,6 @@ WindowsPlatformAdapter::~WindowsPlatformAdapter()
     if (s_keyboardInstance == this) {
         s_keyboardInstance = nullptr;
     }
-}
-
-// v2.2: Non-blocking wait that processes Qt events during delay
-// This allows hotkeys to be processed while waiting for click timing
-void WindowsPlatformAdapter::nonBlockingWait(int ms)
-{
-    if (ms <= 0) return;
-    QEventLoop loop;
-    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
-    loop.exec();
-}
-
-void WindowsPlatformAdapter::simulateClick(int x, int y, MouseButton button, ClickAction action, int holdDuration)
-{
-    // Move to position first
-    simulateMouseMove(x, y);
-
-    DWORD downFlag = 0;
-    DWORD upFlag = 0;
-
-    switch (button) {
-        case MouseButton::Left:
-            downFlag = MOUSEEVENTF_LEFTDOWN;
-            upFlag = MOUSEEVENTF_LEFTUP;
-            break;
-        case MouseButton::Right:
-            downFlag = MOUSEEVENTF_RIGHTDOWN;
-            upFlag = MOUSEEVENTF_RIGHTUP;
-            break;
-        case MouseButton::Middle:
-            downFlag = MOUSEEVENTF_MIDDLEDOWN;
-            upFlag = MOUSEEVENTF_MIDDLEUP;
-            break;
-    }
-
-    int clickCount = 1;
-    switch (action) {
-        case ClickAction::Single:
-            clickCount = 1;
-            break;
-        case ClickAction::Double:
-            clickCount = 2;
-            break;
-        case ClickAction::Triple:
-            clickCount = 3;
-            break;
-        case ClickAction::Hold:
-            clickCount = 1;
-            break;
-    }
-
-    for (int i = 0; i < clickCount; ++i) {
-        // Mouse down
-        INPUT inputDown = {};
-        inputDown.type = INPUT_MOUSE;
-        inputDown.mi.dwFlags = downFlag;
-        SendInput(1, &inputDown, sizeof(INPUT));
-
-        if (action == ClickAction::Hold) {
-            nonBlockingWait(holdDuration);  // v2.2: non-blocking wait
-        } else {
-            nonBlockingWait(10);  // v2.2: non-blocking wait
-        }
-
-        // Mouse up
-        INPUT inputUp = {};
-        inputUp.type = INPUT_MOUSE;
-        inputUp.mi.dwFlags = upFlag;
-        SendInput(1, &inputUp, sizeof(INPUT));
-
-        if (i < clickCount - 1) {
-            nonBlockingWait(50);  // v2.2: non-blocking wait between clicks
-        }
-    }
-}
-
-void WindowsPlatformAdapter::simulateClickNoInterference(int x, int y, MouseButton button, ClickAction action, ClickMethod method)
-{
-    if (method == ClickMethod::SimulateMouse) {
-        // Use traditional SendInput method
-        simulateClick(x, y, button, action);
-        return;
-    }
-
-    // Get top-level window at point
-    POINT pt = {x, y};
-    HWND childWindow = WindowFromPoint(pt);
-    if (!childWindow) {
-        simulateClick(x, y, button, action);
-        return;
-    }
-
-    // Get top-level parent window (critical fix for message delivery)
-    HWND topLevelWindow = GetAncestor(childWindow, GA_ROOT);
-    if (!topLevelWindow) {
-        topLevelWindow = childWindow;
-    }
-
-    // Convert to client area coordinates
-    POINT clientPt = pt;
-    ScreenToClient(topLevelWindow, &clientPt);
-
-    // Determine button flags
-    WPARAM wParam = 0;
-    switch (button) {
-        case MouseButton::Left:
-            wParam = MK_LBUTTON;
-            break;
-        case MouseButton::Right:
-            wParam = MK_RBUTTON;
-            break;
-        case MouseButton::Middle:
-            wParam = MK_MBUTTON;
-            break;
-    }
-
-    LPARAM lParam = MAKELPARAM(clientPt.x, clientPt.y);
-
-    int clickCount = 1;
-    switch (action) {
-        case ClickAction::Single:
-            clickCount = 1;
-            break;
-        case ClickAction::Double:
-            clickCount = 2;
-            break;
-        case ClickAction::Triple:
-            clickCount = 3;
-            break;
-        case ClickAction::Hold:
-            // For hold, use traditional method
-            simulateClick(x, y, button, action);
-            return;
-    }
-
-    // Determine message types
-    UINT downMsg, upMsg;
-    switch (button) {
-        case MouseButton::Left:
-            downMsg = WM_LBUTTONDOWN;
-            upMsg = WM_LBUTTONUP;
-            break;
-        case MouseButton::Right:
-            downMsg = WM_RBUTTONDOWN;
-            upMsg = WM_RBUTTONUP;
-            break;
-        case MouseButton::Middle:
-            downMsg = WM_MBUTTONDOWN;
-            upMsg = WM_MBUTTONUP;
-            break;
-    }
-
-    // Use SendMessageTimeout for synchronous delivery (more reliable than PostMessage)
-    DWORD_PTR result;
-
-    for (int i = 0; i < clickCount; ++i) {
-        SendMessageTimeoutW(topLevelWindow, downMsg, wParam, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-        SendMessageTimeoutW(topLevelWindow, upMsg, 0, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-
-        if (i < clickCount - 1) {
-            nonBlockingWait(50);  // v2.2: non-blocking wait for hotkey responsiveness
-        }
-    }
-
-    // For double-click, also send WM_LBUTTONDBLCLK
-    if (action == ClickAction::Double && button == MouseButton::Left) {
-        SendMessageTimeoutW(topLevelWindow, WM_LBUTTONDBLCLK, wParam, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-    }
-}
-
-void WindowsPlatformAdapter::simulateClickToWindow(uintptr_t windowId, int relX, int relY, MouseButton button, ClickAction action)
-{
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    if (!hwnd) return;
-
-    // Determine button flags and messages
-    WPARAM wParam = 0;
-    UINT downMsg, upMsg;
-
-    switch (button) {
-        case MouseButton::Left:
-            wParam = MK_LBUTTON;
-            downMsg = WM_LBUTTONDOWN;
-            upMsg = WM_LBUTTONUP;
-            break;
-        case MouseButton::Right:
-            wParam = MK_RBUTTON;
-            downMsg = WM_RBUTTONDOWN;
-            upMsg = WM_RBUTTONUP;
-            break;
-        case MouseButton::Middle:
-            wParam = MK_MBUTTON;
-            downMsg = WM_MBUTTONDOWN;
-            upMsg = WM_MBUTTONUP;
-            break;
-    }
-
-    LPARAM lParam = MAKELPARAM(relX, relY);
-
-    int clickCount = 1;
-    switch (action) {
-        case ClickAction::Single: clickCount = 1; break;
-        case ClickAction::Double: clickCount = 2; break;
-        case ClickAction::Triple: clickCount = 3; break;
-        case ClickAction::Hold: clickCount = 1; break;
-    }
-
-    // Use SendMessageTimeout for synchronous delivery
-    DWORD_PTR result;
-
-    for (int i = 0; i < clickCount; ++i) {
-        SendMessageTimeoutW(hwnd, downMsg, wParam, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-        SendMessageTimeoutW(hwnd, upMsg, 0, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-
-        if (action == ClickAction::Hold) {
-            nonBlockingWait(100);  // v2.2: non-blocking wait
-        }
-
-        if (i < clickCount - 1) {
-            nonBlockingWait(50);  // v2.2: non-blocking wait
-        }
-    }
-
-    // For double-click, also send WM_LBUTTONDBLCLK
-    if (action == ClickAction::Double && button == MouseButton::Left) {
-        SendMessageTimeoutW(hwnd, WM_LBUTTONDBLCLK, wParam, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-    }
-}
-
-void WindowsPlatformAdapter::simulateMouseMove(int x, int y)
-{
-    INPUT input = {};
-    input.type = INPUT_MOUSE;
-    input.mi.dx = static_cast<LONG>(x * 65535.0 / GetSystemMetrics(SM_CXSCREEN));
-    input.mi.dy = static_cast<LONG>(y * 65535.0 / GetSystemMetrics(SM_CYSCREEN));
-    input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-    SendInput(1, &input, sizeof(INPUT));
 }
 
 QPoint WindowsPlatformAdapter::getMousePosition()
@@ -407,12 +164,6 @@ LRESULT CALLBACK WindowsPlatformAdapter::KeyboardHookProc(int nCode, WPARAM wPar
     return CallNextHookEx(s_keyboardInstance->m_keyboardHook, nCode, wParam, lParam);
 }
 
-WindowInfo WindowsPlatformAdapter::getActiveWindow()
-{
-    HWND hwnd = GetForegroundWindow();
-    return getWindowInfo(reinterpret_cast<uintptr_t>(hwnd));
-}
-
 std::vector<WindowInfo> WindowsPlatformAdapter::listWindows()
 {
     std::vector<WindowInfo> windows;
@@ -433,24 +184,6 @@ std::vector<WindowInfo> WindowsPlatformAdapter::listWindows()
                 title.resize(length);  // Remove null terminator
                 info.title = title;
 
-                RECT rect;
-                GetWindowRect(hwnd, &rect);
-                info.x = rect.left;
-                info.y = rect.top;
-                info.width = rect.right - rect.left;
-                info.height = rect.bottom - rect.top;
-
-                // Get process name
-                DWORD processId;
-                GetWindowThreadProcessId(hwnd, &processId);
-                HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, processId);
-                if (hProcess) {
-                    WCHAR processName[MAX_PATH];
-                    GetModuleFileNameExW(hProcess, nullptr, processName, MAX_PATH);
-                    info.processName = processName;
-                    CloseHandle(hProcess);
-                }
-
                 list->push_back(info);
             }
         }
@@ -458,12 +191,6 @@ std::vector<WindowInfo> WindowsPlatformAdapter::listWindows()
     }, reinterpret_cast<LPARAM>(&windows));
 
     return windows;
-}
-
-bool WindowsPlatformAdapter::setForegroundWindow(uintptr_t windowId)
-{
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    return SetForegroundWindow(hwnd) != 0;
 }
 
 int WindowsPlatformAdapter::mapKeyToVirtualKey(int key)
@@ -535,6 +262,9 @@ LRESULT CALLBACK WindowsPlatformAdapter::MouseHookProc(int nCode, WPARAM wParam,
     if (nCode >= 0 && s_instance && s_instance->m_mouseHookCallback) {
         MSLLHOOKSTRUCT* info = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
 
+        if (info->flags & LLMHF_INJECTED)
+            return CallNextHookEx(s_instance->m_mouseHook, nCode, wParam, lParam);
+
         // Filter clicks inside the AutoClicker window
         if (s_instance->shouldFilterClick(info->pt.x, info->pt.y)) {
             return CallNextHookEx(s_instance->m_mouseHook, nCode, wParam, lParam);
@@ -559,6 +289,7 @@ LRESULT CALLBACK WindowsPlatformAdapter::MouseHookProc(int nCode, WPARAM wParam,
             click.x = info->pt.x;
             click.y = info->pt.y;
             click.button = button;
+            click.timestamp = info->time;
 
             // Capture window at click position
             HWND hwndUnderCursor = WindowFromPoint(info->pt);
@@ -577,15 +308,6 @@ bool WindowsPlatformAdapter::startMouseHook(std::function<void(const RecordedCli
     if (m_mouseHook) {
         qWarning() << "Mouse hook already active";
         return false;
-    }
-
-    // Initialize m_hwnd if not already set (ensure shouldFilterClick works)
-    if (!m_hwnd) {
-        QWidget* mainWindow = QApplication::topLevelWidgets().isEmpty() ? nullptr : QApplication::topLevelWidgets().first();
-        if (mainWindow) {
-            m_hwnd = reinterpret_cast<HWND>(mainWindow->winId());
-            qDebug() << "Window handle initialized for mouse hook filtering";
-        }
     }
 
     m_mouseHookCallback = callback;
@@ -615,11 +337,6 @@ void WindowsPlatformAdapter::stopMouseHook()
 }
 
 // Additional window operations
-uintptr_t WindowsPlatformAdapter::getForegroundWindowId()
-{
-    return reinterpret_cast<uintptr_t>(GetForegroundWindow());
-}
-
 std::wstring WindowsPlatformAdapter::getWindowTitleW(uintptr_t windowId)
 {
     HWND hwnd = reinterpret_cast<HWND>(windowId);
@@ -633,276 +350,259 @@ std::wstring WindowsPlatformAdapter::getWindowTitleW(uintptr_t windowId)
     return title;
 }
 
-std::string WindowsPlatformAdapter::getWindowTitle(uintptr_t windowId)
-{
-    // Legacy ANSI version for compatibility
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    char title[256];
-    GetWindowTextA(hwnd, title, sizeof(title));
-    return std::string(title);
-}
-
-QPoint WindowsPlatformAdapter::getWindowPosition(uintptr_t windowId)
-{
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    RECT rect;
-    GetWindowRect(hwnd, &rect);
-    return QPoint(rect.left, rect.top);
-}
-
-WindowInfo WindowsPlatformAdapter::getWindowInfo(uintptr_t windowId)
-{
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    WindowInfo info;
-    info.id = windowId;
-
-    // Unicode title
-    int length = GetWindowTextLengthW(hwnd);
-    if (length > 0) {
-        std::wstring title;
-        title.resize(length + 1);
-        GetWindowTextW(hwnd, &title[0], length + 1);
-        title.resize(length);
-        info.title = title;
-    }
-
-    RECT rect;
-    GetWindowRect(hwnd, &rect);
-    info.x = rect.left;
-    info.y = rect.top;
-    info.width = rect.right - rect.left;
-    info.height = rect.bottom - rect.top;
-
-    // Get process name
-    DWORD processId;
-    GetWindowThreadProcessId(hwnd, &processId);
-    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, processId);
-    if (hProcess) {
-        WCHAR processName[MAX_PATH];
-        GetModuleFileNameExW(hProcess, nullptr, processName, MAX_PATH);
-        info.processName = processName;
-        CloseHandle(hProcess);
-    }
-
-    return info;
-}
-
 bool WindowsPlatformAdapter::isWindowMinimized(uintptr_t windowId)
 {
     HWND hwnd = reinterpret_cast<HWND>(windowId);
     return IsIconic(hwnd) != 0;
 }
 
-WindowInfo WindowsPlatformAdapter::getWindowPlacementInfo(uintptr_t windowId)
+
+namespace {
+class WindowDpiScope
 {
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    WindowInfo info;  // Default values are 0 due to struct initialization
+public:
+    explicit WindowDpiScope(HWND window)
+        : m_previous(SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window))) {}
+    explicit WindowDpiScope(DPI_AWARENESS_CONTEXT context)
+        : m_previous(SetThreadDpiAwarenessContext(context)) {}
+    ~WindowDpiScope() { if (m_previous) SetThreadDpiAwarenessContext(m_previous); }
+private:
+    DPI_AWARENESS_CONTEXT m_previous;
+};
 
-    // Check if window is valid
-    if (!IsWindow(hwnd)) {
-        info.id = 0;  // Mark as invalid
-        return info;
+QSize clientSize(HWND window)
+{
+    RECT rect{};
+    if (!GetClientRect(window, &rect)) return {};
+    if (IsIconic(window)) {
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        RECT frame{};
+        if (GetWindowPlacement(window, &placement)
+            && AdjustWindowRectExForDpi(&frame, GetWindowLongPtrW(window, GWL_STYLE),
+                                       GetMenu(window) != nullptr,
+                                       GetWindowLongPtrW(window, GWL_EXSTYLE), GetDpiForWindow(window))) {
+            QSize outer(placement.rcNormalPosition.right - placement.rcNormalPosition.left,
+                        placement.rcNormalPosition.bottom - placement.rcNormalPosition.top);
+            if (placement.flags & WPF_RESTORETOMAXIMIZED) {
+                MONITORINFO monitor{};
+                monitor.cbSize = sizeof(monitor);
+                if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+                    return {};
+                const UINT dpi = GetDpiForWindow(window);
+                const int borderX = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                const int borderY = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                outer = QSize(monitor.rcWork.right - monitor.rcWork.left + 2 * borderX,
+                              monitor.rcWork.bottom - monitor.rcWork.top + 2 * borderY);
+            }
+            QSize client(outer.width() - (frame.right - frame.left),
+                         outer.height() - (frame.bottom - frame.top));
+            const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+            if (style & WS_VSCROLL) client.rwidth() -= GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(window));
+            if (style & WS_HSCROLL) client.rheight() -= GetSystemMetricsForDpi(SM_CYHSCROLL, GetDpiForWindow(window));
+            return client;
+        }
     }
-
-    info.id = windowId;
-
-    // Use GetWindowPlacement for proper handling of minimized/maximized windows
-    WINDOWPLACEMENT wp;
-    wp.length = sizeof(WINDOWPLACEMENT);
-
-    if (GetWindowPlacement(hwnd, &wp)) {
-        // rcNormalPosition gives the "restored" position
-        // This works correctly even when window is minimized/maximized
-        info.x = wp.rcNormalPosition.left;
-        info.y = wp.rcNormalPosition.top;
-        info.width = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
-        info.height = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-    }
-
-    // Get title (Unicode)
-    int length = GetWindowTextLengthW(hwnd);
-    if (length > 0) {
-        std::wstring title;
-        title.resize(length + 1);
-        GetWindowTextW(hwnd, &title[0], length + 1);
-        title.resize(length);
-        info.title = title;
-    }
-
-    // Get process name
-    DWORD processId;
-    GetWindowThreadProcessId(hwnd, &processId);
-    HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, processId);
-    if (hProcess) {
-        WCHAR processName[MAX_PATH];
-        GetModuleFileNameExW(hProcess, nullptr, processName, MAX_PATH);
-        info.processName = processName;
-        CloseHandle(hProcess);
-    }
-
-    return info;
+    return QSize(rect.right, rect.bottom);
 }
 
-uintptr_t WindowsPlatformAdapter::getWindowAtPoint(int x, int y)
+bool anchorValid(const WindowAnchor& anchor)
 {
-    POINT pt = {x, y};
-    HWND hwnd = WindowFromPoint(pt);
-    // Return top-level window
-    HWND topLevel = GetAncestor(hwnd, GA_ROOT);
-    return reinterpret_cast<uintptr_t>(topLevel ? topLevel : hwnd);
+    HWND root = reinterpret_cast<HWND>(anchor.root);
+    HWND receiver = reinterpret_cast<HWND>(anchor.receiver);
+    DWORD process = 0;
+    DWORD thread = GetWindowThreadProcessId(receiver, &process);
+    return IsWindow(root) && IsWindow(receiver) && thread == anchor.threadId
+        && process == anchor.processId
+        && GetClassLongPtrW(receiver, GCW_ATOM) == anchor.classAtom
+        && GetAncestor(receiver, GA_ROOT) == root;
 }
 
-void WindowsPlatformAdapter::highlightWindow(uintptr_t windowId, int durationMs)
+struct ButtonMessages {
+    UINT down, up, doubleClick;
+    WPARAM state;
+    DWORD inputDown, inputUp;
+};
+
+ButtonMessages messages(MouseButton button)
 {
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
-    if (!hwnd) return;
+    switch (button) {
+    case MouseButton::Right:
+        return {WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, MK_RBUTTON,
+                MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP};
+    case MouseButton::Middle:
+        return {WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, MK_MBUTTON,
+                MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP};
+    default:
+        return {WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, MK_LBUTTON,
+                MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
+    }
+}
 
-    // Flash window border
-    FlashWindow(hwnd, TRUE);
+QString sendWindowMessage(HWND window, UINT message, WPARAM state, QPoint point)
+{
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(window, message, state, MAKELPARAM(point.x(), point.y()),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &result)) {
+        return QStringLiteral("目标窗口未响应或拒绝消息，请检查权限及应用兼容性。");
+    }
+    return {};
+}
+}
 
-    // Draw highlight rectangle on window
-    HDC hdc = GetWindowDC(hwnd);
-    if (!hdc) return;
+std::optional<WindowAnchor> WindowsPlatformAdapter::bindPoint(uintptr_t rootId, QPoint point, PointSpace space)
+{
+    HWND root = reinterpret_cast<HWND>(rootId);
+    if (!IsWindow(root) || GetAncestor(root, GA_ROOT) != root) return std::nullopt;
+    WindowDpiScope scope(root);
+    POINT native{point.x(), point.y()};
+    if (space == PointSpace::Screen) {
+        // Hook coordinates are physical desktop pixels.
+        if (!PhysicalToLogicalPointForPerMonitorDPI(root, &native)
+            || !ScreenToClient(root, &native)) return std::nullopt;
+    }
+    QSize size = clientSize(root);
+    if (native.x < 0 || native.y < 0 || native.x >= size.width() || native.y >= size.height())
+        return std::nullopt;
+    HWND receiver = root;
+    // Follow native descendants, independent of foreground state and screen occlusion.
+    while (true) {
+        HWND child = ChildWindowFromPointEx(receiver, native, CWP_SKIPDISABLED | CWP_SKIPINVISIBLE
+                                                            | CWP_SKIPTRANSPARENT);
+        if (!child || child == receiver) break;
+        MapWindowPoints(receiver, child, &native, 1);
+        receiver = child;
+    }
+    size = clientSize(receiver);
+    if (size.width() <= 0 || size.height() <= 0) return std::nullopt;
+    WindowAnchor anchor;
+    anchor.root = rootId;
+    anchor.receiver = reinterpret_cast<uintptr_t>(receiver);
+    anchor.threadId = GetWindowThreadProcessId(receiver, &anchor.processId);
+    anchor.classAtom = static_cast<unsigned short>(GetClassLongPtrW(receiver, GCW_ATOM));
+    anchor.referenceSize = size;
+    anchor.point = QPoint(native.x, native.y);
+    return anchor;
+}
 
-    RECT rect;
-    GetWindowRect(hwnd, &rect);
+QString WindowsPlatformAdapter::press(const WindowAnchor& anchor, QPoint offset, MouseButton button,
+                                      ClickMethod method, bool doubleClick, bool hold, QPoint& delivered)
+{
+    if (!anchorValid(anchor)) return QStringLiteral("绑定窗口或控件已关闭，请重新录制或添加点位。");
+    HWND root = reinterpret_cast<HWND>(anchor.root);
+    HWND receiver = reinterpret_cast<HWND>(anchor.receiver);
+    WindowDpiScope scope(receiver);
+    QSize size = clientSize(receiver);
+    if (size.isEmpty() || anchor.referenceSize.isEmpty()
+        || anchor.point.x() < 0 || anchor.point.y() < 0
+        || anchor.point.x() >= anchor.referenceSize.width()
+        || anchor.point.y() >= anchor.referenceSize.height()) {
+        return QStringLiteral("绑定点位或窗口客户区尺寸无效。");
+    }
+    QPoint client(qRound(double(anchor.point.x()) * size.width() / anchor.referenceSize.width()),
+                  qRound(double(anchor.point.y()) * size.height() / anchor.referenceSize.height()));
+    client += offset;
+    client.setX(qBound(0, client.x(), size.width() - 1));
+    client.setY(qBound(0, client.y(), size.height() - 1));
+    if (!IsWindowEnabled(receiver)) return QStringLiteral("目标控件当前不可用。");
+    const auto msg = messages(button);
+    if (method == ClickMethod::NoInterference) {
+        if (client.x() > SHRT_MAX || client.y() > SHRT_MAX)
+            return QStringLiteral("客户区坐标超出 Windows 鼠标消息范围。");
+        delivered = client;
+        const bool acceptsDouble = (GetClassLongPtrW(receiver, GCL_STYLE) & CS_DBLCLKS) != 0;
+        QString error = sendWindowMessage(receiver, doubleClick && acceptsDouble ? msg.doubleClick : msg.down,
+                                          msg.state, client);
+        if (!hold || !error.isEmpty()) {
+            QString releaseError = release(anchor, button, method, client);
+            if (error.isEmpty()) error = releaseError;
+        }
+        return error;
+    }
+    if (method != ClickMethod::SimulateMouse) return QStringLiteral("不支持的点击方法。");
+    if (IsIconic(root) || GetForegroundWindow() != root)
+        return QStringLiteral("模拟鼠标需要目标窗口在前台且已还原。请切换到目标后按 F6。");
+    POINT screen{client.x(), client.y()};
+    if (!ClientToScreen(receiver, &screen)
+        || !LogicalToPhysicalPointForPerMonitorDPI(receiver, &screen))
+        return QStringLiteral("无法换算目标屏幕坐标。");
+    WindowDpiScope physical(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HWND hit = WindowFromPoint(screen);
+    if (!IsWindowVisible(receiver) || !IsWindowEnabled(receiver)
+        || (hit != receiver && !IsChild(receiver, hit)))
+        return QStringLiteral("目标点位被遮挡或控件不可用，已停止模拟鼠标。");
+    const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (width <= 1 || height <= 1 || screen.x < left || screen.x >= left + width
+        || screen.y < top || screen.y >= top + height)
+        return QStringLiteral("目标点位位于可用屏幕之外。");
+    INPUT inputs[2]{};
+    inputs[0].type = INPUT_MOUSE;
+    inputs[0].mi.dx = qRound(double(screen.x - left) * 65535 / (width - 1));
+    inputs[0].mi.dy = qRound(double(screen.y - top) * 65535 / (height - 1));
+    inputs[0].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
+        | MOUSEEVENTF_VIRTUALDESK | msg.inputDown;
+    inputs[1].type = INPUT_MOUSE;
+    inputs[1].mi.dwFlags = msg.inputUp;
+    delivered = QPoint(screen.x, screen.y);
+    const UINT count = hold ? 1 : 2;
+    if (SendInput(count, inputs, sizeof(INPUT)) != count) {
+        release(anchor, button, method, delivered);
+        return QStringLiteral("系统拒绝模拟输入，请检查目标与本程序的权限。");
+    }
+    return {};
+}
 
-    // Get window dimensions for drawing
-    int width = rect.right - rect.left;
-    int height = rect.bottom - rect.top;
-
-    // Create thick red pen for border
-    HPEN hPen = CreatePen(PS_SOLID, 4, RGB(255, 0, 0));
-    HBRUSH hOldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
-
-    // Draw rectangle (in window coordinates, so 0,0 is top-left)
-    Rectangle(hdc, 2, 2, width - 2, height - 2);
-
-    // Restore and cleanup after delay using a timer approach
-    // We need to keep the highlight visible for durationMs
-    nonBlockingWait(durationMs);  // v2.2: non-blocking wait
-
-    // Force window to redraw to remove our highlight
-    SelectObject(hdc, hOldPen);
-    SelectObject(hdc, hOldBrush);
-    DeleteObject(hPen);
-    ReleaseDC(hwnd, hdc);
-
-    // Invalidate window to force repaint
-    InvalidateRect(hwnd, nullptr, TRUE);
+QString WindowsPlatformAdapter::release(const WindowAnchor& anchor, MouseButton button,
+                                        ClickMethod method, QPoint delivered)
+{
+    const auto msg = messages(button);
+    if (method == ClickMethod::NoInterference) {
+        if (!anchorValid(anchor)) return QStringLiteral("松开前目标控件已关闭。");
+        return sendWindowMessage(reinterpret_cast<HWND>(anchor.receiver), msg.up, 0, delivered);
+    }
+    INPUT input{};
+    input.type = INPUT_MOUSE;
+    input.mi.dwFlags = msg.inputUp;
+    return SendInput(1, &input, sizeof(INPUT)) == 1 ? QString()
+        : QStringLiteral("系统拒绝松开鼠标，请检查输入权限。");
 }
 
 ElementInfo WindowsPlatformAdapter::findElementByText(uintptr_t windowId, const std::wstring& text)
 {
-    HWND hwnd = reinterpret_cast<HWND>(windowId);
+    HWND root = reinterpret_cast<HWND>(windowId);
     ElementInfo result;
-    result.windowId = 0;
-
-    // Context structure for EnumChildWindows callback
-    struct FindContext {
-        const std::wstring& searchText;
-        ElementInfo* result;
-    } context{text, &result};
-
-    // Enumerate child windows to find matching element
-    EnumChildWindows(hwnd, [](HWND child, LPARAM lParam) -> BOOL {
-        auto* ctx = reinterpret_cast<FindContext*>(lParam);
-
+    if (!IsWindow(root) || text.empty()) return result;
+    struct Context {
+        const std::wstring& text;
+        HWND found = nullptr;
+    } context{text};
+    EnumChildWindows(root, [](HWND child, LPARAM param) -> BOOL {
+        auto* ctx = reinterpret_cast<Context*>(param);
         int length = GetWindowTextLengthW(child);
-        if (length > 0) {
-            std::wstring windowText;
-            windowText.resize(length + 1);
-            GetWindowTextW(child, &windowText[0], length + 1);
-            windowText.resize(length);
-
-            if (windowText == ctx->searchText ||
-                windowText.find(ctx->searchText) != std::wstring::npos) {
-                // Found matching element
-                RECT rect;
-                GetWindowRect(child, &rect);
-
-                // Get parent window position for relative coordinates
-                HWND parent = GetParent(child);
-                if (!parent) parent = GetAncestor(child, GA_PARENT);
-                RECT parentRect;
-                GetWindowRect(parent, &parentRect);
-
-                ctx->result->windowId = reinterpret_cast<uintptr_t>(child);
-                ctx->result->text = windowText;
-                ctx->result->relativeX = rect.left - parentRect.left;
-                ctx->result->relativeY = rect.top - parentRect.top;
-                ctx->result->width = rect.right - rect.left;
-                ctx->result->height = rect.bottom - rect.top;
-
-                WCHAR className[256];
-                GetClassNameW(child, className, sizeof(className) / sizeof(WCHAR));
-                ctx->result->className = className;
-
-                return FALSE;  // Stop enumeration
-            }
+        std::wstring title(length + 1, L'\0');
+        title.resize(GetWindowTextW(child, title.data(), length + 1));
+        if (!title.empty() && title.find(ctx->text) != std::wstring::npos
+            && IsWindowVisible(child) && IsWindowEnabled(child)) {
+            ctx->found = child;
+            return FALSE;
         }
-        return TRUE;  // Continue enumeration
+        return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
-
+    if (!context.found) return result;
+    WindowDpiScope scope(context.found);
+    QSize size = clientSize(context.found);
+    if (size.isEmpty()) return result;
+    result.anchor.root = windowId;
+    result.anchor.receiver = reinterpret_cast<uintptr_t>(context.found);
+    result.anchor.threadId = GetWindowThreadProcessId(context.found, &result.anchor.processId);
+    result.anchor.classAtom = static_cast<unsigned short>(GetClassLongPtrW(context.found, GCW_ATOM));
+    result.anchor.referenceSize = size;
+    result.anchor.point = QPoint(size.width() / 2, size.height() / 2);
+    result.text = text;
     return result;
-}
-
-void WindowsPlatformAdapter::clickElement(uintptr_t elementId, MouseButton button, ClickAction action)
-{
-    HWND hwnd = reinterpret_cast<HWND>(elementId);
-    if (!hwnd) return;
-
-    // Get element dimensions for center click
-    RECT rect;
-    GetWindowRect(hwnd, &rect);
-    int centerX = (rect.right - rect.left) / 2;
-    int centerY = (rect.bottom - rect.top) / 2;
-
-    WPARAM wParam = 0;
-    UINT downMsg, upMsg;
-
-    switch (button) {
-        case MouseButton::Left:
-            wParam = MK_LBUTTON;
-            downMsg = WM_LBUTTONDOWN;
-            upMsg = WM_LBUTTONUP;
-            break;
-        case MouseButton::Right:
-            wParam = MK_RBUTTON;
-            downMsg = WM_RBUTTONDOWN;
-            upMsg = WM_RBUTTONUP;
-            break;
-        case MouseButton::Middle:
-            wParam = MK_MBUTTON;
-            downMsg = WM_MBUTTONDOWN;
-            upMsg = WM_MBUTTONUP;
-            break;
-    }
-
-    LPARAM lParam = MAKELPARAM(centerX, centerY);
-
-    int clickCount = 1;
-    switch (action) {
-        case ClickAction::Single: clickCount = 1; break;
-        case ClickAction::Double: clickCount = 2; break;
-        case ClickAction::Triple: clickCount = 3; break;
-        case ClickAction::Hold: clickCount = 1; break;
-    }
-
-    DWORD_PTR result;
-    for (int i = 0; i < clickCount; ++i) {
-        SendMessageTimeoutW(hwnd, downMsg, wParam, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-        SendMessageTimeoutW(hwnd, upMsg, 0, lParam,
-                           SMTO_ABORTIFHUNG, 100, &result);
-
-        if (action == ClickAction::Hold) {
-            nonBlockingWait(100);  // v2.2: non-blocking wait
-        }
-
-        if (i < clickCount - 1) {
-            nonBlockingWait(50);  // v2.2: non-blocking wait
-        }
-    }
 }
